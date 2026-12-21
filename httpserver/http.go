@@ -28,7 +28,20 @@ type ServerParams struct {
 func NewServer(p ServerParams) *echo.Echo {
 	server := echo.New()
 
-	server.Use(middleware.RequestLogger())
+	server.Use(middleware.RequestID())
+	server.Use(middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
+		HandleError:      true,
+		LogMethod:        true,
+		LogURIPath:       true,
+		LogStatus:        true,
+		LogLatency:       true,
+		LogRemoteIP:      true,
+		LogRequestID:     true,
+		LogHost:          true,
+		LogContentLength: true,
+		LogResponseSize:  true,
+		LogValuesFunc:    logRequest,
+	}))
 	server.Use(middleware.Recover())
 	server.Use(middleware.CORS("*"))
 
@@ -41,6 +54,40 @@ func NewServer(p ServerParams) *echo.Echo {
 	}
 
 	return server
+}
+
+func logRequest(c *echo.Context, v middleware.RequestLoggerValues) error {
+	logger := c.Logger()
+	attrs := []slog.Attr{
+		slog.String("method", v.Method),
+		slog.String("uri", v.URIPath),
+		slog.Int("status", v.Status),
+	}
+	addString := func(key, value string) {
+		if value != "" {
+			attrs = append(attrs, slog.String(key, value))
+		}
+	}
+	if _, json := logger.Handler().(*slog.JSONHandler); json {
+		attrs = append(attrs, slog.Float64("latency_ms", v.Latency.Seconds()*1000))
+		addString("host", v.Host)
+		addString("bytes_in", v.ContentLength)
+		if v.ResponseSize >= 0 {
+			attrs = append(attrs, slog.Int64("bytes_out", v.ResponseSize))
+		}
+	} else {
+		attrs = append(attrs, slog.Duration("latency", v.Latency))
+	}
+	addString("remote_ip", v.RemoteIP)
+	addString("request_id", v.RequestID)
+
+	level, msg := slog.LevelInfo, "REQUEST"
+	if v.Error != nil {
+		level, msg = slog.LevelError, "REQUEST_ERROR"
+		addString("error", v.Error.Error())
+	}
+	logger.LogAttrs(c.Request().Context(), level, msg, attrs...)
+	return nil
 }
 
 var Module = fx.Module("http-server",
